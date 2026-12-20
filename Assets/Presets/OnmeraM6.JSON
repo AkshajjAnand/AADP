@@ -1,0 +1,16 @@
+{
+  "type": "wing",
+  "aircraft_name": "ONERA M6",
+  "max_aoa": 15,
+  "max_airspeed": 600,
+  "max_altitude": 15000,
+  "wing_area": 0.7532,
+  "wingspan": 1.1963,
+  "wing_shape": "tapered",
+  "root_chord": 0.8059,
+  "tip_chord": 0.4529,
+  "nose_to_tail_axis": "x",
+  "towards_nose": "negative",
+  "height_axis": "z",
+  "towards_up": "positive"
+}

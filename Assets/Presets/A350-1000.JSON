@@ -1,0 +1,13 @@
+{
+    "type": "aircraft",
+    "aircraft_name": "Airbus-A350-1000",
+    "max_airspeed": 488,
+    "max_altitude": 13100,
+    "wing_area": 464.3,
+    "wingspan": 64.75,
+    "length": 73.79,
+    "nose_to_tail_axis": "x",
+    "towards_nose": "negative",
+    "height_axis": "z",
+    "towards_up": "positive"
+}

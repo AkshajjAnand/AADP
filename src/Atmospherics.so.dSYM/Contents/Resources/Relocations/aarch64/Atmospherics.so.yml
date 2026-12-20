@@ -1,0 +1,5 @@
+---
+triple:          'arm64-apple-darwin'
+binary-path:     '/Users/manishkumar/Code/AADP_Project/src/Atmospherics.so'
+relocations:     []
+...

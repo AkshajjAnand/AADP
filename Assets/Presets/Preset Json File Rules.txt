@@ -5,46 +5,41 @@ Use SI units unless otherwise noted.
   -----------------------------------------------------------------------
   Field                               Unit / Expected Value
   ----------------------------------- -----------------------------------
-  aircraft_name                       String (e.g. "777-300ER")
+  aircraft_name                       String (e.g. "Boeing-777-300ER"),
+                                      used in output file names
 
-  max_engine_thrust                   Newtons (N), per engine
+  max_airspeed                        Knots (kt), upper limit the UI
+                                      accepts for airspeed
 
-  engine_spool_rate                   s⁻¹ (1/second)
+  max_altitude                        meters (m), upper limit the UI
+                                      accepts for altitude
 
-  fuel_burn_rate                      kg/s per engine
+  wing_area                           square meters (m²), wing planform
+                                      area, reference area for CL/CD
 
-  max_flap_angle                      Degrees (°)
+  wingspan                            meters (m), tip to tip
 
-  max_g                               g (load factor)
+  length                              meters (m), nose to tail
 
-  max_airspeed                        m/s
+  nose_to_tail_axis                   "x", "y" or "z": the mesh axis
+                                      along the fuselage
 
-  max_altitude                        meters (m)
+  towards_nose                        "positive" or "negative": nose
+                                      direction along that axis
 
-  max_aoa                             Degrees (°)
+  height_axis                         "x", "y" or "z": the mesh axis
+                                      that points up (must differ from
+                                      nose_to_tail_axis)
 
-  Cl_alpha                            per radian (rad⁻¹)
-
-  max_empty_mass                      kilograms (kg)
-
-  max_fuel_mass                       kilograms (kg)
-
-  max_payload_mass                    kilograms (kg)
-
-  wing_area                           square meters (m²)
-
-  wingspan                            meters (m)
-
-  length                              meters (m)
-
-  cg                                  Fraction of Mean Aerodynamic Chord
-                                      (0.0–1.0), e.g. 0.25 = 25% MAC
-
-  wing_shape                          String (e.g. "rectangular" or
-                                      "tapered")
+  towards_up                          "positive" or "negative": up
+                                      direction along that axis
   -----------------------------------------------------------------------
 
-Notes: - Store all numeric values as JSON numbers (not strings). - Use
-null for unknown values while building an aircraft database. - Keep all
-distances in meters, masses in kilograms, forces in Newtons, and speeds
-in meters per second.
+Notes:
+- The four axis fields describe the .su2 mesh as exported, not the
+  original CAD file. A mesh already in AADP orientation (X length, Y
+  span, Z up, nose at -X) uses "x", "negative", "z", "positive".
+- max_airspeed is in knots, because the UI takes airspeed in knots.
+- Store all numeric values as JSON numbers (not strings).
+- Never use null. Every field above is required.
+- Any other keys in a JSON file are ignored.

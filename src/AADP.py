@@ -2,8 +2,8 @@
 # UI INTERFACE FOR ENTERING AIRCRAFT VALUES WHICH THEN GO TO PHYSICS ENGINE.
 
 #Path imports
+from functools import partial
 from pathlib import Path
-import webbrowser
 import sys
 
 from PySide6.QtWidgets import (
@@ -11,29 +11,26 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QWidget,
     QPushButton,
-    QLabel,
     QVBoxLayout,
     QHBoxLayout,
     QFileDialog,
-    QDialog,
-    QMessageBox,
     QStackedWidget,
+    QLabel,
+    QMessageBox,
 )
-
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QIcon, QFont
 import json
-import numpy as np
 
 # Inter python imports
+from Info_Dump.State import AircraftState
+from Meshing_Pipeline.Loader_3D import load_3D_Model
+from Meshing_Pipeline.Model_Converter import convert_mesh
+from Cfg_Gen import write_cfg, missing_fields
+from Theme import APP_STYLE
 
-from Loader_3D import load_3D_Model, AircraftGeometry
-from Model_Converter import convert_and_export
-from Mesh_Gen import generate_mesh
-from Cleanup import clean_surface
-from State import AircraftState
-
-
-# AIRCRAFT STATE (TO GO TO .cpp Engine via PyBind)
+from Simulation.Settings import open_AADP_Settings, SimulationWindow
+from Simulation.Simulation import AADPMainWindow
 
 if getattr(sys, "frozen", False):
     # Running as PyInstaller app
@@ -43,7 +40,8 @@ else:
     PROJECT_FOLDER = Path(__file__).parent.parent
 
 PRESETS_FOLDER = PROJECT_FOLDER / "Assets" / "Presets"
-
+icon_path = str(PROJECT_FOLDER / "Assets" / "Cog.svg")
+Logo_Icon_path = str(PROJECT_FOLDER / "Assets" / "AADP-Logo.icns")
 
 
 def new_sim():
@@ -75,9 +73,7 @@ def load_aircraft(location):
     if source.resolve() != destination.resolve():
 
         destination.write_text(source.read_text())
-
     refresh_presets()
-
 
 
 def load_presets(): #This Checks the Presets folder for .json presets
@@ -89,9 +85,7 @@ def load_presets(): #This Checks the Presets folder for .json presets
 
         if file.suffix.lower() == ".json":
           presets.append(file)
-
     return presets
-
 
 
 #THE ADD BUTTON FUNCTION
@@ -137,25 +131,24 @@ class PresetCard(QWidget):
 
         self.preset = preset
 
-        self.setFixedSize(180,180)
+        self.setFixedSize(130, 130)
 
         # Main preset buttons
         self.button = QPushButton(preset.stem, self)
-        self.button.setGeometry(0,0,180,180)
+        self.button.setGeometry(0, 0, 130, 130)
 
         self.button.clicked.connect(self.open_preset)
 
         # Trash button overlay
         self.delete_button = QPushButton("🗑️", self)
-        self.delete_button.setGeometry(145,5,30,30)
+        self.delete_button.setGeometry(130 - 35, 5, 30, 30)
 
         self.delete_button.setStyleSheet("""
             QPushButton {
                 background: transparent;
                 border: none;
                 font-size: 18px;
-            }
-        """)
+            }""")
 
         self.delete_button.clicked.connect(self.delete)
 
@@ -177,23 +170,51 @@ class PresetCard(QWidget):
 
         state = AircraftState()
         state.load_json(chosen_file_path)
+        state.aircraft_name = unique_name(state.aircraft_name)
 
-        aircraft = load_3D_Model()
+        mesh_path = load_3D_Model()      # copied .su2 path, or None if the user cancelled
+        if mesh_path is None:
+            return
 
-        if aircraft is not None:
-            state.model_geometry = aircraft
+        # Test values
+        state.altitude = 0.0
+        state.static_temperature = 288.15
+        state.set_airspeed(250)
 
-            # Unpack the aligned & real-scale vertices/faces
-            output_path, consistency, conv_verts, conv_faces = convert_and_export(
-                state, PROJECT_FOLDER / "Assets" / "Converted Models"
-            )
-            print(f"Mismatch: {consistency['mismatch'] * 100:.2f}%")
+        if state.model_type == "wing":
+            converted_mesh_path = mesh_path      # wings skip the converter; the user's mesh is used as-is
+            state.mesh_path = converted_mesh_path
+        else:
+            try:
+                converted_mesh_path = convert_mesh(mesh_path, state, PROJECT_FOLDER / "Assets" / "Converted_Mesh")
+                state.mesh_path = converted_mesh_path
+            except ValueError as error:
+                print("Mesh conversion failed:", error)
+                return
 
-            conv_verts, conv_faces = clean_surface(conv_verts, conv_faces)
+        self.state = state # Points Back To AircraftState() Object this self is on the Card.
+        self.converted_mesh_path = converted_mesh_path # tied to this card, so it lives as long as the card does
+        self.sim_window = open_AADP_Settings(state, converted_mesh_path)
+        self.cfg_timer = QTimer(self)             # tied to this card, so it lives as long as the card does
+        self.cfg_timer.timeout.connect(self.try_write_cfg)
+        self.cfg_timer.start(500)                 # re-checks every half second
 
-            # Pass converted geometry to Gmsh for mesh generation
-            mesh_path = generate_mesh(conv_verts, conv_faces, state.aircraft_name)
-            #print("Mesh written to:", mesh_path)
+    def try_write_cfg(self):
+        if missing_fields(self.state):
+            return                                # still waiting, the timer calls this again
+        self.cfg_timer.stop()
+        try:
+            cfg_path = write_cfg(self.state, self.converted_mesh_path)
+        except ValueError as error:
+            QMessageBox.warning(None, "AADP", str(error))
+            return
+        print("Config written.")
+
+        self.main_window = AADPMainWindow(self.state, cfg_path)
+        track_sim(self.main_window)
+        self.main_window.show()
+        window.hide()
+        self.sim_window.close()
 
 
 #Refreshing the Presets
@@ -204,63 +225,82 @@ def refresh_presets():
     presets = load_presets()
 
     for preset in presets:
-
         card = PresetCard(preset)
 
         preset_layout.addWidget(card)
 
     # Add button always exists
-
     plus_button = QPushButton("+")
-
-    plus_button.setFixedSize(180,180)
-
+    plus_button.setFixedSize(130, 130)
     plus_button.clicked.connect(add_preset)
-
     preset_layout.addWidget(plus_button)
 
 
-# Open my repo and leave a review
-def open_repo():
-
-    webbrowser.open("https://github.com/NotAgentAsh/AADP")
-
-# Cog Wheel 
+sim_window = None
 
 def open_settings():
+    global sim_window
+    state = AircraftState()
+    sim_window = open_AADP_Settings(state, converted_mesh_path=None)
 
-    dialog = QDialog(window)
-    dialog.setWindowTitle("AADP Settings")
-    dialog.resize(400, 300)
+MAX_SIMS = 5
+open_sims = []         # every running simulation window; this list also keeps them alive
 
-    layout = QVBoxLayout(dialog)
+def unique_name(base):
+    # Same aircraft twice -> "A350-1000", then "A350-1000_2", and so on, so output files never collide
+    taken = {sim.state.aircraft_name for sim in open_sims}
+    if base not in taken:
+        return base
+    n = 2
+    while f"{base}_{n}" in taken:
+        n += 1
+    return f"{base}_{n}"
 
-    title = QLabel("AADP Settings")
-    title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+shared_settings = None      # the one common settings window for every instance
 
-    info = QLabel(
-        "If you enjoy using AADP, consider leaving a GitHub Star ⭐\n"
-        "or sharing feedback in the Discussions tab."
-    )
-    info.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    info.setWordWrap(True)
+def get_shared_settings():
+    global shared_settings
+    if shared_settings is None:
+        shared_settings = SimulationWindow(AircraftState(), shared=True)
+        shared_settings.new_instance_requested.connect(request_new_instance)
+    return shared_settings
 
-    github_button = QPushButton("⭐ Open AADP on GitHub")
-    github_button.clicked.connect(open_repo)
+def show_shared_settings(sim):
+    settings = get_shared_settings()
+    settings.show()
+    settings.raise_()
+    settings.activateWindow()
+    settings.show_instance(sim.state)
 
-    layout.addWidget(title)
-    layout.addWidget(info)
-    layout.addStretch()
-    layout.addWidget(github_button)
+def track_sim(sim):
+    open_sims.append(sim)
+    settings = get_shared_settings()
+    panel = settings.add_instance(sim.state)
+    panel.applied.connect(lambda s=sim.state, win=sim: win.apply_settings(s))
+    sim.settings_requested.connect(partial(show_shared_settings, sim))
 
-    dialog.exec()
+    def on_closed():
+        if sim in open_sims:
+            open_sims.remove(sim)
+        settings.remove_instance(sim.state)
+    sim.closed.connect(on_closed)
 
-
-
+def request_new_instance():
+    if len(open_sims) >= MAX_SIMS:
+        QMessageBox.information(None, "AADP", f"You can have at most {MAX_SIMS} simulations open at once. Close one first.")
+        return
+    get_shared_settings().hide()          # so the settings window doesn't cover the picker
+    refresh_presets()
+    stack.setCurrentWidget(preset_page)
+    window.show()
+    window.raise_()
+    window.activateWindow()
 
 if __name__ == "__main__":
     #UI
     app = QApplication(sys.argv)
+    app.setStyleSheet(APP_STYLE)
+    app.setWindowIcon(QIcon(Logo_Icon_path))
 
     window = QMainWindow()
     window.setWindowTitle("AADP")
@@ -268,6 +308,7 @@ if __name__ == "__main__":
 
     # Create the central widget
     central = QWidget()
+    central.setObjectName("central")
     window.setCentralWidget(central)
 
     main_layout = QVBoxLayout(central)
@@ -281,53 +322,76 @@ if __name__ == "__main__":
     home_page = QWidget()
     home_layout = QVBoxLayout(home_page)
 
-    top_bar = QHBoxLayout()
-
-    settings_button = QPushButton("⚙")
-    settings_button.setFixedSize(40,40)
-    settings_button.clicked.connect(open_settings)
-
-    top_bar.addWidget(settings_button)
-    top_bar.addStretch()
-
-    home_layout.addLayout(top_bar)
-
     home_layout.addStretch()
+
+    wordmark = QLabel("AADP")
+    wordmark.setObjectName("wordmark")
+    wordmark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    wordmark_font = QFont("Helvetica Neue")
+    wordmark_font.setPixelSize(76)
+    wordmark_font.setBold(True)
+    wordmark_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 14)
+    wordmark.setFont(wordmark_font)
+    home_layout.addWidget(wordmark)
+
+    tagline = QLabel("AI aircraft design and performance")
+    tagline.setObjectName("tagline")
+    tagline.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    tagline_font = QFont("Helvetica Neue")
+    tagline_font.setPixelSize(13)
+    tagline_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 3)
+    tagline.setFont(tagline_font)
+    home_layout.addSpacing(14)
+    home_layout.addWidget(tagline)
+
+    home_layout.addSpacing(40)
 
     new_button = QPushButton("New Simulation")
-    new_button.setFixedSize(220,60)
+    new_button.setObjectName("primary")
+    new_button.setFixedSize(220, 52)
     new_button.clicked.connect(new_sim)
+    home_layout.addWidget(new_button, alignment=Qt.AlignmentFlag.AlignCenter)
 
-    home_layout.addWidget(new_button,alignment=Qt.AlignmentFlag.AlignCenter)
+    home_layout.addSpacing(12)
+
+    settings_button = QPushButton("Settings")
+    settings_button.setFixedSize(220, 46)
+    settings_button.clicked.connect(open_settings)
+    home_layout.addWidget(settings_button, alignment=Qt.AlignmentFlag.AlignCenter)
 
     home_layout.addStretch()
-
 
     # Making The Presets Page
 
     preset_page = QWidget()
     preset_page_layout = QVBoxLayout(preset_page)
+    preset_page_layout.setContentsMargins(10, 10, 10, 10)    # same edge gap as the cog in the viewer
 
-    # Preset Page Top Bar
+    # Top bar: settings cog and back arrow on the left
+    preset_top_bar = QHBoxLayout()
+    preset_top_bar.setSpacing(8)                             # small gap between cog and arrow
 
-    preset_top = QHBoxLayout()
+    preset_settings_button = QPushButton()
+    preset_settings_button.setIcon(QIcon(icon_path))
+    preset_settings_button.setFixedSize(40, 40)
+    preset_settings_button.clicked.connect(open_settings)
+    preset_top_bar.addWidget(preset_settings_button)
 
-    preset_settings = QPushButton("⚙")
-    preset_settings.setFixedSize(40,40)
-    preset_settings.clicked.connect(open_settings)
+    back_button = QPushButton("←")
+    back_button.setFixedSize(40, 40)
+    back_button.setStyleSheet("font-size: 20px;")
+    back_button.clicked.connect(lambda: stack.setCurrentWidget(home_page))
+    preset_top_bar.addWidget(back_button)
 
-    preset_top.addWidget(preset_settings)
-    preset_top.addStretch()
+    preset_top_bar.addStretch()
+    preset_page_layout.addLayout(preset_top_bar)
 
-    preset_page_layout.addLayout(preset_top)
-
-    # Preset Layout
-
+    # Cards: start at the top-left
     preset_layout = QHBoxLayout()
-    preset_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-    preset_page_layout.addStretch()
+    preset_layout.setSpacing(12)
+    preset_layout.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
     preset_page_layout.addLayout(preset_layout)
+
     preset_page_layout.addStretch()
 
     stack.addWidget(home_page)
@@ -336,6 +400,6 @@ if __name__ == "__main__":
 
     stack.setCurrentWidget(home_page)
 
-    #Quit AADP
+    #Start/Quit AADP
     window.show()
     sys.exit(app.exec())
